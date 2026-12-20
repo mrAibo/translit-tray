@@ -1,12 +1,18 @@
 //! Состояние программы и цикл сообщений. Всё в одном потоке, поэтому `thread_local`, а не замки.
 
-use super::{autostart, hook, hook::Keys, input, single, tray};
-use crate::config::Config;
+use super::{autostart, clipboard, hook, hook::Keys, input, measure, single, tray, wide};
+use crate::config::{self, Config};
 use crate::engine::Engine;
-use std::cell::RefCell;
-use std::ptr::null_mut;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::ptr::{null, null_mut};
+use std::time::SystemTime;
+use windows_sys::w;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SCROLL;
-use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, PostQuitMessage, MSG, WM_APP};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GetMessageW, PostQuitMessage, MSG, SW_SHOWNORMAL, WM_APP,
+};
 
 /// Хук просит окно выполнить «Конвертировать выделенное» (тяжёлое — не в хуке).
 pub const WM_CONVERT: u32 = WM_APP + 1;
@@ -22,6 +28,10 @@ pub struct App {
 }
 
 thread_local! {
+    /// Идёт конвертация выделенного: повторное нажатие игнорируется.
+    static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Время изменения файла конфига при последнем чтении (`None` — файла не было).
+    static LOADED: Cell<Option<SystemTime>> = const { Cell::new(None) };
     static APP: RefCell<App> = RefCell::new({
         let config = Config::default();
         let engine = Engine::new(config.table.clone());
@@ -37,6 +47,9 @@ pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 /// Возвращает код выхода процесса.
 pub fn run() -> i32 {
+    if std::env::args().any(|arg| arg == "--measure") {
+        measure::enable();
+    }
     if !single::is_first() {
         return 0;
     }
@@ -52,6 +65,8 @@ pub fn run() -> i32 {
         input::tap_scroll_lock();
     }
 
+    reload(false);
+
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -61,6 +76,7 @@ pub fn run() -> i32 {
 
     hook::uninstall(hooks);
     tray::remove();
+    measure::report();
     0
 }
 
@@ -95,11 +111,77 @@ pub fn on_menu(id: u32) {
     }
 }
 
-/// Конвертация выделенного через буфер обмена. Заполняет следующий таск.
-pub fn on_convert() {}
+/// Конвертация выделенного через буфер обмена. Пока идёт, повторные просьбы игнорируются.
+pub fn on_convert() {
+    if BUSY.with(|b| b.replace(true)) {
+        return;
+    }
+    if let Some(table) = with(|app| app.config.table.clone()) {
+        clipboard::convert_selection(&table);
+    }
+    BUSY.with(|b| b.set(false));
+}
 
-/// Открытие файла настроек. Заполняет следующий таск.
-pub fn on_open_settings() {}
+/// `%APPDATA%\translit-tray\config.ini`; `None`, если `APPDATA` не задана.
+fn config_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("translit-tray").join("config.ini"))
+}
 
-/// Перечтение конфига. Заполняет следующий таск.
-pub fn on_reload_config() {}
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Открытие файла настроек; файл создаётся только здесь.
+pub fn on_open_settings() {
+    let Some(path) = config_path() else { return };
+    if !path.exists() {
+        let written = path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+            && std::fs::write(&path, config::default_config_text()).is_ok();
+        if !written {
+            return tray::balloon("Настройки не открыты", "Не удалось создать файл конфигурации");
+        }
+    }
+    let file = wide(&path.to_string_lossy());
+    unsafe { ShellExecuteW(null_mut(), w!("open"), file.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
+/// Пункт меню: перечитать файл, даже если время изменения то же.
+pub fn on_reload_config() {
+    reload(true);
+}
+
+/// Раз в секунду: файл изменился с прошлого чтения?
+pub fn on_tick() {
+    if config_path().is_some_and(|path| modified(&path) != LOADED.with(Cell::get)) {
+        reload(true);
+    }
+}
+
+/// Читает файл конфига. Нет файла или ошибка разбора — конфиг по умолчанию; об ошибке говорит уведомление.
+/// `announce`: сказать «Настройки применены» (при старте молчим, если всё хорошо).
+pub fn reload(announce: bool) {
+    let Some(path) = config_path() else { return };
+    let stamp = modified(&path);
+    LOADED.with(|l| l.set(stamp));
+    let (config, problem) = match std::fs::read_to_string(&path) {
+        Ok(text) => match config::parse(&text) {
+            Ok(config) => (config, None),
+            Err(error) => (Config::default(), Some(error.to_string())),
+        },
+        Err(_) if stamp.is_none() => (Config::default(), None),
+        Err(error) => (Config::default(), Some(format!("файл не прочитан: {error}"))),
+    };
+    let sync_lamp = with(|app| {
+        app.engine.set_table(config.table.clone());
+        app.config = config;
+        app.config.toggle.vk == u32::from(VK_SCROLL) && input::scroll_lock_on() != app.enabled
+    });
+    if sync_lamp == Some(true) {
+        input::tap_scroll_lock();
+    }
+    match problem {
+        Some(reason) => tray::balloon("Конфиг не прочитан", &reason),
+        None if announce && stamp.is_some() => tray::balloon("Настройки применены", "Конфиг перечитан"),
+        None => {}
+    }
+}

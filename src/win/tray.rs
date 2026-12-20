@@ -14,9 +14,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    GetCursorPos, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu,
+    GetCursorPos, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TrackPopupMenu,
     HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK,
-    WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
+    WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
 };
 
 pub const ID_TOGGLE: u32 = 1;
@@ -65,6 +65,7 @@ pub fn create(enabled: bool) -> bool {
             return false;
         }
         WINDOW.with(|w| w.set(hwnd));
+        SetTimer(hwnd, 1, 1000, None); // раз в секунду смотрим, не изменился ли конфиг (не в хуке)
         TASKBAR_CREATED.with(|m| m.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
         notify(NIM_ADD, enabled)
     }
@@ -84,8 +85,7 @@ pub fn post(message: u32) {
     unsafe { PostMessageW(window(), message, 0, 0) };
 }
 
-/// Всплывающее уведомление трея. Используется следующим таском (ошибки конфига).
-#[allow(dead_code)]
+/// Всплывающее уведомление трея.
 pub fn balloon(title: &str, text: &str) {
     let mut data = base_data();
     data.uFlags = NIF_INFO;
@@ -183,6 +183,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
         WM_COMMAND => app::on_menu((wparam & 0xFFFF) as u32),
         app::WM_MODE => set_icon(app::enabled()),
         app::WM_CONVERT => app::on_convert(),
+        WM_TIMER => app::on_tick(),
         // Проводник перезапустился: иконки исчезли, создаём заново.
         m if m != 0 && m == TASKBAR_CREATED.with(Cell::get) => {
             notify(NIM_ADD, app::enabled());

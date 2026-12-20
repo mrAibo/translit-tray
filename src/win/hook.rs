@@ -1,7 +1,7 @@
 //! Хуки WH_KEYBOARD_LL и WH_MOUSE_LL. Живут в потоке окна и цикла сообщений.
 //! Коллбеки быстрые: без файлов, без ожиданий, без реестра. Тяжёлое уходит в цикл сообщений через PostMessage.
 
-use super::{app, app::App, input, tray};
+use super::{app, app::App, input, measure, tray};
 use crate::config::Hotkey;
 use crate::engine::{Edit, Feed};
 use std::mem::{size_of, zeroed};
@@ -137,6 +137,19 @@ pub fn uninstall(hooks: Hooks) {
 }
 
 unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Замер (`--measure`) считает только настоящие нажатия, вместе с нашим SendInput; без флага start == 0 и ничего не копится.
+    let start = if measure::enabled() { measure::now() } else { 0 };
+    let result = handle_key(code, wparam, lparam);
+    if start != 0 && code == HC_ACTION as i32 && matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        let event = &*(lparam as *const KBDLLHOOKSTRUCT);
+        if event.dwExtraInfo != input::MARK {
+            measure::record(start);
+        }
+    }
+    result
+}
+
+unsafe fn handle_key(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let event = &*(lparam as *const KBDLLHOOKSTRUCT);
         // Свои события и Unicode-пакеты пропускаем сразу, до любой работы.

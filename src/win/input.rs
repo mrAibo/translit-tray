@@ -5,7 +5,7 @@ use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, SendInput, ToUnicodeEx, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL, VK_SCROLL, VK_SHIFT,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_SCROLL, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
@@ -42,6 +42,21 @@ pub fn send_edit(erase: usize, text: &str) -> bool {
         events.push(key_event(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
     }
     send(&events)
+}
+
+/// Отпустить клавишу с меткой (залипший модификатор).
+pub fn key_up(vk: u16) {
+    send(&[key_event(vk, 0, KEYEVENTF_KEYUP)]);
+}
+
+/// Ctrl+клавиша с меткой.
+pub fn ctrl_combo(vk: u16) {
+    send(&[
+        key_event(VK_CONTROL, 0, 0),
+        key_event(vk, 0, 0),
+        key_event(vk, 0, KEYEVENTF_KEYUP),
+        key_event(VK_CONTROL, 0, KEYEVENTF_KEYUP),
+    ]);
 }
 
 /// Горит ли лампочка Scroll Lock.

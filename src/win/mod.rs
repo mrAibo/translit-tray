@@ -4,7 +4,9 @@
 mod app;
 mod autostart;
 mod hook;
+mod clipboard;
 mod input;
+mod measure;
 mod single;
 mod tray;
 
