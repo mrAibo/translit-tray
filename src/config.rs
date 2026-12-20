@@ -118,6 +118,16 @@ impl Preset {
     }
 }
 
+/// Записывает файл через соседний временный и переименование: при сбое остаётся старый файл целым.
+pub fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| drop(std::fs::remove_file(&tmp)))
+}
+
 /// Текст конфига с `toggle` и `convert` из пресета в `[hotkeys]`; остальное не меняется.
 /// Нет ключа — добавляется в секцию, нет секции — она добавляется в начало.
 pub fn apply_preset(text: &str, preset: &Preset) -> String {
@@ -227,6 +237,23 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn write_atomic_replaces_and_leaves_no_temp() {
+        let dir = std::env::temp_dir().join(format!("translit-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.ini");
+        std::fs::write(&path, "старое").unwrap();
+        write_atomic(&path, "новое").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "новое");
+        assert!(!dir.join("config.ini.tmp").exists());
+        // Сбой переименования (цель — каталог) не трогает цель и убирает временный файл.
+        let blocked = dir.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(write_atomic(&blocked, "x").is_err());
+        assert!(blocked.is_dir() && !dir.join("blocked.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn line_of(text: &str) -> usize {
         parse(text).expect_err("ожидалась ошибка").line

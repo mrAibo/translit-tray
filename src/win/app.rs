@@ -157,7 +157,7 @@ fn on_preset(index: usize) {
         Err(error) => return tray::balloon("Клавиша не изменена", &format!("файл не прочитан: {error}")),
     };
     let written = path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
-        && std::fs::write(&path, config::apply_preset(&text, preset)).is_ok();
+        && config::write_atomic(&path, &config::apply_preset(&text, preset)).is_ok();
     if !written {
         return tray::balloon("Клавиша не изменена", "Не удалось записать файл конфигурации");
     }
