@@ -67,7 +67,9 @@ pub fn create(enabled: bool) -> bool {
         WINDOW.with(|w| w.set(hwnd));
         SetTimer(hwnd, 1, 1000, None); // раз в секунду смотрим, не изменился ли конфиг (не в хуке)
         TASKBAR_CREATED.with(|m| m.set(RegisterWindowMessageW(w!("TaskbarCreated"))));
-        notify(NIM_ADD, enabled)
+        // Провал не фатален (панель задач может быть не готова при входе): иконка появится по TaskbarCreated.
+        notify(NIM_ADD, enabled);
+        true
     }
 }
 

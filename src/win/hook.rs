@@ -99,11 +99,26 @@ fn classify(vk: u32) -> Kind {
     }
 }
 
+/// Какие клавиши сейчас зажаты: нажатие зажатой клавиши — автоповтор.
+pub struct Held([bool; 256]);
+
+impl Held {
+    /// Фиксирует нажатие; `true`, если клавиша уже была нажата (автоповтор).
+    fn press(&mut self, vk: u32) -> bool {
+        std::mem::replace(&mut self.0[(vk & 0xFF) as usize], true)
+    }
+
+    fn release(&mut self, vk: u32) {
+        self.0[(vk & 0xFF) as usize] = false;
+    }
+}
+
 /// Состояние хука клавиатуры. Лежит в `App`, значит доступно только из потока сообщений.
 pub struct Keys {
     mods: Mods,
     /// Нажатия, которые мы проглотили: их отпускание глотаем тоже.
     swallowed: [bool; 256],
+    held: Held,
     foreground: HWND,
     /// Кэш «в этом окне с фокусом поле пароля»: (окно, результат).
     password: (HWND, bool),
@@ -111,7 +126,13 @@ pub struct Keys {
 
 impl Keys {
     pub fn new() -> Keys {
-        Keys { mods: Mods::from_system(), swallowed: [false; 256], foreground: null_mut(), password: (null_mut(), false) }
+        Keys {
+            mods: Mods::from_system(),
+            swallowed: [false; 256],
+            held: Held([false; 256]),
+            foreground: null_mut(),
+            password: (null_mut(), false),
+        }
     }
 }
 
@@ -177,6 +198,7 @@ fn on_key(app: &mut App, vk: u32, scan: u32, down: bool) -> bool {
     let index = (vk & 0xFF) as usize;
     if !down {
         app.keys.mods.set(vk, false);
+        app.keys.held.release(vk);
         return std::mem::take(&mut app.keys.swallowed[index]);
     }
 
@@ -185,6 +207,7 @@ fn on_key(app: &mut App, vk: u32, scan: u32, down: bool) -> bool {
         app.keys.foreground = foreground;
         app.keys.password = (null_mut(), false);
         app.keys.mods = Mods::from_system();
+        app.keys.held = Held([false; 256]); // отпускание могло уйти в другое окно
         app.engine.reset();
     }
     app.keys.mods.set(vk, true);
@@ -192,8 +215,13 @@ fn on_key(app: &mut App, vk: u32, scan: u32, down: bool) -> bool {
         return false;
     }
     let mods = app.keys.mods;
+    let repeat = app.keys.held.press(vk);
 
     let (toggle, convert) = (app.config.toggle, app.config.convert);
+    // Автоповтор горячей клавиши глотаем: режим не меняется, конвертация не шлётся.
+    if repeat && (mods.matches(&toggle, vk) || mods.matches(&convert, vk)) {
+        return true;
+    }
     if mods.matches(&toggle, vk) {
         app.enabled = !app.enabled;
         app.engine.reset();
@@ -301,6 +329,17 @@ mod tests {
         assert!(!mods.matches(&hotkey(0x91, false, true), 0x91), "лишний Ctrl");
         assert!(mods.matches(&hotkey(0x91, true, true), 0x91));
         assert!(!mods.matches(&hotkey(0x91, true, true), 0x92), "другой vk");
+    }
+
+    #[test]
+    fn held_key_repeats_until_released() {
+        let mut held = Held([false; 256]);
+        assert!(!held.press(0x91), "первое нажатие");
+        assert!(held.press(0x91), "автоповтор");
+        assert!(held.press(0x91), "ещё автоповтор");
+        assert!(!held.press(0x78), "другая клавиша");
+        held.release(0x91);
+        assert!(!held.press(0x91), "после отпускания");
     }
 
     #[test]

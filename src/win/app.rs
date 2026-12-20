@@ -157,23 +157,26 @@ pub fn on_tick() {
     }
 }
 
-/// Читает файл конфига. Нет файла или ошибка разбора — конфиг по умолчанию; об ошибке говорит уведомление.
+/// Читает файл конфига. Нет файла — конфиг по умолчанию; ошибка чтения или разбора оставляет прежний конфиг, о ней говорит уведомление.
 /// `announce`: сказать «Настройки применены» (при старте молчим, если всё хорошо).
 pub fn reload(announce: bool) {
     let Some(path) = config_path() else { return };
     let stamp = modified(&path);
     LOADED.with(|l| l.set(stamp));
+    // `None`: ошибка, остаётся конфиг прошлого удачного чтения (до него — по умолчанию).
     let (config, problem) = match std::fs::read_to_string(&path) {
         Ok(text) => match config::parse(&text) {
-            Ok(config) => (config, None),
-            Err(error) => (Config::default(), Some(error.to_string())),
+            Ok(config) => (Some(config), None),
+            Err(error) => (None, Some(error.to_string())),
         },
-        Err(_) if stamp.is_none() => (Config::default(), None),
-        Err(error) => (Config::default(), Some(format!("файл не прочитан: {error}"))),
+        Err(_) if stamp.is_none() => (Some(Config::default()), None),
+        Err(error) => (None, Some(format!("файл не прочитан: {error}"))),
     };
     let sync_lamp = with(|app| {
-        app.engine.set_table(config.table.clone());
-        app.config = config;
+        if let Some(config) = config {
+            app.engine.set_table(config.table.clone());
+            app.config = config;
+        }
         app.config.toggle.vk == u32::from(VK_SCROLL) && input::scroll_lock_on() != app.enabled
     });
     if sync_lamp == Some(true) {

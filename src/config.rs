@@ -198,6 +198,12 @@ mod tests {
     }
 
     #[test]
+    fn unknown_hotkey_key_is_an_error() {
+        let e = parse("[hotkeys]\ntoggle = F9\nconvrt = F10\n").unwrap_err();
+        assert_eq!(e.to_string(), "строка 3: неизвестный ключ «convrt» в [hotkeys]");
+    }
+
+    #[test]
     fn hotkeys() {
         let h = parse_hotkey("Shift+ScrollLock").unwrap();
         assert_eq!((h.vk, h.shift, h.ctrl), (0x91, true, false));

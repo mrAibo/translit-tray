@@ -74,6 +74,7 @@ impl Engine {
     pub fn feed(&mut self, c: char) -> Feed {
         if c == '+' && !self.history.is_empty() && !self.sep {
             self.sep = true;
+            // Пустая правка: `+` ничего не печатает, клавишу надо проглотить.
             return Feed::Edit(Edit { erase: 0, text: String::new() });
         }
         // Расширяем последнюю единицу, если сочетание есть в таблице.
@@ -247,6 +248,20 @@ mod tests {
         e.feed('s');
         e.reset();
         assert_eq!(e.backspace(), None);
+    }
+
+    #[test]
+    fn plus_is_swallowed_with_empty_edit() {
+        let mut e = Engine::new(Table::default());
+        e.feed('s');
+        assert_eq!(e.feed('+'), Feed::Edit(Edit { erase: 0, text: String::new() }));
+    }
+
+    #[test]
+    fn backspace_after_plus_and_with_case() {
+        assert_eq!(screen("s+\u{8}"), "");
+        assert_eq!(screen("s+\u{8}h"), "х");
+        assert_eq!(screen("Sh\u{8}"), "С");
     }
 
     #[test]
