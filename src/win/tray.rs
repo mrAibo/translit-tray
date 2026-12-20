@@ -127,16 +127,31 @@ fn notify(op: u32, enabled: bool) -> bool {
     ok
 }
 
-/// Круг 32x32 с альфой, рисуется в памяти: серый — выключено, зелёный — включено.
+/// Плашка 32x32 с белой «Я» и альфой, рисуется в памяти: серая — выключено, зелёная — включено.
 fn make_icon(enabled: bool) -> HICON {
     const SIZE: i32 = 32;
+    const N: i32 = 4; // субпикселей на сторону: сглаживание краёв
     let color: u32 = if enabled { 0xFF2E_A043 } else { 0xFF80_8080 }; // ARGB
     let mut pixels = [0u32; (SIZE * SIZE) as usize];
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let (dx, dy) = (2 * x + 1 - SIZE, 2 * y + 1 - SIZE); // от центра, в половинках пикселя
-            if dx * dx + dy * dy <= (SIZE - 4) * (SIZE - 4) {
-                pixels[(y * SIZE + x) as usize] = color;
+            let (mut plate, mut glyph) = (0, 0);
+            for sy in 0..N {
+                for sx in 0..N {
+                    let (fx, fy) = (x as f32 + (sx as f32 + 0.5) / N as f32, y as f32 + (sy as f32 + 0.5) / N as f32);
+                    if in_plate(fx, fy) {
+                        plate += 1;
+                        glyph += i32::from(in_glyph(fx, fy));
+                    }
+                }
+            }
+            let total = N * N;
+            if plate > 0 {
+                let alpha = (plate * 255 / total) as u32;
+                let white = (glyph * 255 / plate) as u32; // доля буквы внутри плашки
+                let ch = |c: u32| (c * (255 - white) + 255 * white) / 255;
+                let (r, g, b) = (ch((color >> 16) & 0xFF), ch((color >> 8) & 0xFF), ch(color & 0xFF));
+                pixels[(y * SIZE + x) as usize] = (alpha << 24) | (r << 16) | (g << 8) | b; // альфа без предумножения, как в .ico
             }
         }
     }
@@ -203,4 +218,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, message: u32, wparam: WPARAM, lpar
         _ => return DefWindowProcW(hwnd, message, wparam, lparam),
     }
     0
+}
+
+/// Скруглённый квадрат 28x28 с отступом 2 и радиусом 7.
+fn in_plate(x: f32, y: f32) -> bool {
+    let (dx, dy) = ((x - 16.0).abs() - 7.0, (y - 16.0).abs() - 7.0); // расстояние до ядра 14x14
+    let (dx, dy) = (dx.max(0.0), dy.max(0.0));
+    dx * dx + dy * dy <= 49.0
+}
+
+/// Буква «Я»: стойка справа, петля сверху, ножка по диагонали.
+fn in_glyph(x: f32, y: f32) -> bool {
+    let stem = (19.0..=23.0).contains(&x) && (8.0..=24.0).contains(&y);
+    let bowl = (11.0..=23.0).contains(&x) && ((8.0..=11.5).contains(&y) || (14.5..=18.0).contains(&y));
+    let side = (11.0..=14.5).contains(&x) && (8.0..=18.0).contains(&y);
+    // ножка: от (19, 18) к (11, 24), полуширина 2
+    let leg = (11.0..=21.0).contains(&x) && (18.0..=24.0).contains(&y) && {
+        let (vx, vy) = (-8.0_f32, 6.0_f32);
+        let t = (((x - 19.0) * vx + (y - 18.0) * vy) / (vx * vx + vy * vy)).clamp(0.0, 1.0);
+        let (px, py) = (19.0 + t * vx - x, 18.0 + t * vy - y);
+        px * px + py * py <= 4.0
+    };
+    stem || bowl || side || leg
 }
