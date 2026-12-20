@@ -38,7 +38,7 @@ pub fn help_text(table: &Table) -> String {
             None => groups.push((out, vec![key])),
         }
     }
-    let order = |out: &str| out.chars().map(|c| if c == 'ё' { ('е' as u32, 1) } else { (c as u32, 0) }).collect::<Vec<_>>();
+    let order = |out: &str| (out.chars().flat_map(char::to_lowercase).map(|c| if c == 'ё' { ('е' as u32, 1) } else { (c as u32, 0) }).collect::<Vec<_>>(), out.chars().any(char::is_uppercase));
     groups.sort_by_key(|(out, _)| order(out));
     let cells: Vec<String> = groups
         .into_iter()
@@ -219,6 +219,7 @@ mod tests {
             assert!(help.contains(cell), "нет «{cell}» в\n{help}");
         }
         assert!(help.find("е").unwrap() < help.find("ё").unwrap() && help.find("ё").unwrap() < help.find("ж").unwrap());
+        assert!(help.find("→ ъ").unwrap() < help.find("→ Ъ").unwrap() && help.find("→ Ъ").unwrap() < help.find("→ ы").unwrap());
         assert!(help.lines().all(|l| l.matches('→').count() <= 3));
     }
 
