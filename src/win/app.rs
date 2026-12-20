@@ -11,7 +11,7 @@ use windows_sys::w;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SCROLL;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, PostQuitMessage, MSG, SW_SHOWNORMAL, WM_APP,
+    DispatchMessageW, GetMessageW, MessageBoxW, PostQuitMessage, IDYES, MB_ICONINFORMATION, MB_YESNO, MSG, SW_SHOWNORMAL, WM_APP,
 };
 
 /// Хук просит окно выполнить «Конвертировать выделенное» (тяжёлое — не в хуке).
@@ -103,6 +103,7 @@ pub fn on_menu(id: u32) {
     match id {
         tray::ID_TOGGLE => toggle(),
         tray::ID_CONVERT => on_convert(),
+        tray::ID_HELP => on_help(),
         tray::ID_SETTINGS => on_open_settings(),
         tray::ID_RELOAD => on_reload_config(),
         tray::ID_AUTOSTART => autostart::set(!autostart::is_enabled()),
@@ -132,6 +133,19 @@ fn config_path() -> Option<PathBuf> {
 
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Справка: действующая таблица только для чтения; «Да» открывает файл настроек для правки.
+fn on_help() {
+    let Some(table) = with(|app| app.config.table.clone()) else { return };
+    let text = format!(
+        "{}\n\n«+» разделяет сочетания: s+h даёт «с» и «х», а не «ш». Backspace откатывает одну латинскую букву.\n\nОткрыть файл настроек, чтобы изменить таблицу?",
+        crate::engine::help_text(&table)
+    );
+    let answer = unsafe { MessageBoxW(null_mut(), wide(&text).as_ptr(), w!("Справка: сочетания"), MB_YESNO | MB_ICONINFORMATION) };
+    if answer == IDYES {
+        on_open_settings();
+    }
 }
 
 /// Открытие файла настроек; файл создаётся только здесь.

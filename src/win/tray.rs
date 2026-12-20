@@ -26,6 +26,7 @@ pub const ID_SETTINGS: u32 = 3;
 pub const ID_RELOAD: u32 = 4;
 pub const ID_AUTOSTART: u32 = 5;
 pub const ID_EXIT: u32 = 6;
+pub const ID_HELP: u32 = 7;
 /// Пресеты клавиши включения: ID_PRESET + номер в `PRESETS`.
 pub const ID_PRESET: u32 = 100;
 
@@ -173,6 +174,7 @@ fn show_menu(hwnd: HWND) {
         let items = [
             (ID_TOGGLE, "Включить/выключить транслит", checked(app::enabled())),
             (ID_CONVERT, "Конвертировать выделенное", 0),
+            (ID_HELP, "Справка по сочетаниям", 0),
             (ID_SETTINGS, "Открыть настройки", 0),
             (ID_RELOAD, "Перечитать настройки", 0),
             (ID_AUTOSTART, "Автозапуск с Windows", checked(autostart::is_enabled())),

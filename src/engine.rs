@@ -29,6 +29,27 @@ impl Default for Table {
     }
 }
 
+/// Справка по таблице: «сочетания → буква», по три в строке, буквы по алфавиту (ё после е).
+pub fn help_text(table: &Table) -> String {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (key, out) in &table.0 {
+        match groups.iter_mut().find(|(o, _)| o == out) {
+            Some((_, keys)) => keys.push(key),
+            None => groups.push((out, vec![key])),
+        }
+    }
+    let order = |out: &str| out.chars().map(|c| if c == 'ё' { ('е' as u32, 1) } else { (c as u32, 0) }).collect::<Vec<_>>();
+    groups.sort_by_key(|(out, _)| order(out));
+    let cells: Vec<String> = groups
+        .into_iter()
+        .map(|(out, mut keys)| {
+            keys.sort_by_key(|k| (k.chars().count(), *k));
+            format!("{} → {}", keys.join(", "), out)
+        })
+        .collect();
+    cells.chunks(3).map(|row| row.join("      ")).collect::<Vec<_>>().join("\n")
+}
+
 /// Стереть `erase` символов, напечатать `text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edit {
@@ -186,6 +207,19 @@ mod tests {
             }
         }
         s
+    }
+
+    #[test]
+    fn help_lists_default_combinations() {
+        let help = help_text(&Table::default());
+        for cell in ["с", "ш", "ж", "ч"].iter().map(|c| format!("→ {c}")) {
+            assert!(help.contains(&cell), "нет {cell}");
+        }
+        for cell in ["s → с", "sh → ш", "w, shh → щ", "jo, yo → ё", "ch → ч", "zh → ж", "q, ja, ya → я"] {
+            assert!(help.contains(cell), "нет «{cell}» в\n{help}");
+        }
+        assert!(help.find("е").unwrap() < help.find("ё").unwrap() && help.find("ё").unwrap() < help.find("ж").unwrap());
+        assert!(help.lines().all(|l| l.matches('→').count() <= 3));
     }
 
     #[test]
