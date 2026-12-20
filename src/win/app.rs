@@ -1,7 +1,7 @@
 //! Состояние программы и цикл сообщений. Всё в одном потоке, поэтому `thread_local`, а не замки.
 
 use super::{autostart, clipboard, hook, hook::Keys, input, measure, single, tray, wide};
-use crate::config::{self, Config};
+use crate::config::{self, Config, PRESETS};
 use crate::engine::Engine;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -107,6 +107,9 @@ pub fn on_menu(id: u32) {
         tray::ID_RELOAD => on_reload_config(),
         tray::ID_AUTOSTART => autostart::set(!autostart::is_enabled()),
         tray::ID_EXIT => unsafe { PostQuitMessage(0) },
+        id if (tray::ID_PRESET..tray::ID_PRESET + PRESETS.len() as u32).contains(&id) => {
+            on_preset((id - tray::ID_PRESET) as usize);
+        }
         _ => {}
     }
 }
@@ -143,6 +146,26 @@ pub fn on_open_settings() {
     }
     let file = wide(&path.to_string_lossy());
     unsafe { ShellExecuteW(null_mut(), w!("open"), file.as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
+/// Выбор пресета клавиши: правит в файле только `toggle` и `convert` и применяет сразу (файл пишется только здесь, не в хуке).
+fn on_preset(index: usize) {
+    let (Some(path), Some(preset)) = (config_path(), PRESETS.get(index)) else { return };
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => config::default_config_text(),
+        Err(error) => return tray::balloon("Клавиша не изменена", &format!("файл не прочитан: {error}")),
+    };
+    let written = path.parent().is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+        && std::fs::write(&path, config::apply_preset(&text, preset)).is_ok();
+    if !written {
+        return tray::balloon("Клавиша не изменена", "Не удалось записать файл конфигурации");
+    }
+    reload(false);
+    // Если конфиг не разобрался, reload уже показал ошибку: врать про клавишу не нужно.
+    if with(|app| preset.matches(&app.config)) == Some(true) {
+        tray::balloon("Клавиша включения", &format!("Включает: {}; конвертирует выделенное: {}", preset.toggle, preset.convert));
+    }
 }
 
 /// Пункт меню: перечитать файл, даже если время изменения то же.

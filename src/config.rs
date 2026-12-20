@@ -97,6 +97,76 @@ fn vk_by_name(name: &str) -> Option<u32> {
     }
 }
 
+/// Пресет клавиш для меню трея: первая включает режим, вторая конвертирует выделенное.
+pub struct Preset {
+    pub name: &'static str,
+    pub toggle: &'static str,
+    pub convert: &'static str,
+}
+
+pub const PRESETS: [Preset; 4] = [
+    Preset { name: "Scroll Lock", toggle: "ScrollLock", convert: "Shift+ScrollLock" },
+    Preset { name: "Pause", toggle: "Pause", convert: "Shift+Pause" },
+    Preset { name: "Shift+F1", toggle: "Shift+F1", convert: "Shift+F2" },
+    Preset { name: "F9", toggle: "F9", convert: "Shift+F9" },
+];
+
+impl Preset {
+    /// Совпадают ли текущие клавиши конфига с пресетом.
+    pub fn matches(&self, cfg: &Config) -> bool {
+        parse_hotkey(self.toggle).is_ok_and(|h| h == cfg.toggle) && parse_hotkey(self.convert).is_ok_and(|h| h == cfg.convert)
+    }
+}
+
+/// Текст конфига с `toggle` и `convert` из пресета в `[hotkeys]`; остальное не меняется.
+/// Нет ключа — добавляется в секцию, нет секции — она добавляется в начало.
+pub fn apply_preset(text: &str, preset: &Preset) -> String {
+    let (bom, body) = text.strip_prefix('\u{feff}').map_or(("", text), |rest| ("\u{feff}", rest));
+    let nl = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<String> = body.split_inclusive('\n').map(String::from).collect();
+    let mut in_hotkeys = false;
+    let mut header = None;
+    let mut seen = [false; 2];
+    for (i, line) in lines.iter_mut().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_hotkeys = trimmed[1..trimmed.len() - 1].trim().eq_ignore_ascii_case("hotkeys");
+            if in_hotkeys {
+                header.get_or_insert(i);
+            }
+        } else if in_hotkeys && !trimmed.starts_with(';') {
+            let key = trimmed.split_once('=').map(|(k, _)| k.trim().to_ascii_lowercase());
+            let slot = match key.as_deref() {
+                Some("toggle") => 0,
+                Some("convert") => 1,
+                _ => continue,
+            };
+            seen[slot] = true;
+            let ending = if line.ends_with("\r\n") { "\r\n" } else if line.ends_with('\n') { "\n" } else { "" };
+            let (name, value) = [("toggle", preset.toggle), ("convert", preset.convert)][slot];
+            *line = format!("{name} = {value}{ending}");
+        }
+    }
+    let missing: String = [("toggle", preset.toggle), ("convert", preset.convert)]
+        .iter()
+        .zip(seen)
+        .filter(|(_, seen)| !seen)
+        .map(|((name, value), _)| format!("{name} = {value}{nl}"))
+        .collect();
+    if !missing.is_empty() {
+        match header {
+            Some(i) => {
+                if !lines[i].ends_with('\n') {
+                    lines[i].push_str(nl);
+                }
+                lines.insert(i + 1, missing);
+            }
+            None => lines.insert(0, format!("[hotkeys]{nl}{missing}{nl}")),
+        }
+    }
+    bom.to_string() + &lines.concat()
+}
+
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     #[derive(PartialEq)]
     enum Section { None, Hotkeys, Table }
@@ -215,5 +285,51 @@ mod tests {
         for bad in ["Ctrl+", "Foo", "", "F25", "F0", "Foo+A"] {
             assert!(parse_hotkey(bad).is_err(), "{bad:?}");
         }
+    }
+
+    fn applied(text: &str, i: usize) -> String {
+        apply_preset(text, &PRESETS[i])
+    }
+
+    #[test]
+    fn preset_replaces_existing_lines_only() {
+        let text = "; шапка\n[hotkeys]\n; свой комментарий\nToggle = F5\nconvert=Ctrl+F6\n\n[table]\na = а\n";
+        let out = applied(text, 2);
+        assert_eq!(out, "; шапка\n[hotkeys]\n; свой комментарий\ntoggle = Shift+F1\nconvert = Shift+F2\n\n[table]\na = а\n");
+        let c = parse(&out).unwrap();
+        assert!(PRESETS[2].matches(&c) && !PRESETS[0].matches(&c));
+    }
+
+    #[test]
+    fn preset_adds_missing_keys_to_section() {
+        let out = applied("[hotkeys]\ntoggle = F5\n[table]\na = а\n", 3);
+        assert_eq!(out, "[hotkeys]\nconvert = Shift+F9\ntoggle = F9\n[table]\na = а\n");
+        let out = applied("[hotkeys]\r\n[table]\r\na = а\r\n", 1);
+        assert_eq!(out, "[hotkeys]\r\ntoggle = Pause\r\nconvert = Shift+Pause\r\n[table]\r\na = а\r\n");
+        assert!(PRESETS[1].matches(&parse(&out).unwrap()));
+    }
+
+    #[test]
+    fn preset_adds_section_when_missing() {
+        let text = "; только таблица\n[table]\nq = ы\n";
+        let out = applied(text, 1);
+        assert_eq!(out, "[hotkeys]\ntoggle = Pause\nconvert = Shift+Pause\n\n; только таблица\n[table]\nq = ы\n");
+        let c = parse(&out).unwrap();
+        assert_eq!(c.table, parse(text).unwrap().table);
+        assert!(PRESETS[1].matches(&c));
+        assert!(PRESETS[0].matches(&parse(&applied("", 0)).unwrap()));
+    }
+
+    #[test]
+    fn preset_keeps_default_text_table_and_marks_current() {
+        let default = default_config_text();
+        for (i, preset) in PRESETS.iter().enumerate() {
+            let c = parse(&applied(&default, i)).unwrap();
+            assert_eq!(c.table, Table::default());
+            let current: Vec<bool> = PRESETS.iter().map(|p| p.matches(&c)).collect();
+            assert_eq!(current.iter().filter(|&&m| m).count(), 1, "{}", preset.name);
+            assert!(current[i]);
+        }
+        assert!(PRESETS[0].matches(&Config::default()));
     }
 }

@@ -1,6 +1,7 @@
 //! Скрытое окно, иконка в трее, меню и уведомления.
 
 use super::{app, autostart, wide};
+use crate::config::PRESETS;
 use std::cell::Cell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -15,7 +16,7 @@ use windows_sys::Win32::UI::Shell::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     GetCursorPos, PostMessageW, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow, SetTimer, TrackPopupMenu,
-    HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK,
+    HICON, ICONINFO, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_LBUTTONDBLCLK,
     WM_NULL, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
 };
 
@@ -25,6 +26,8 @@ pub const ID_SETTINGS: u32 = 3;
 pub const ID_RELOAD: u32 = 4;
 pub const ID_AUTOSTART: u32 = 5;
 pub const ID_EXIT: u32 = 6;
+/// Пресеты клавиши включения: ID_PRESET + номер в `PRESETS`.
+pub const ID_PRESET: u32 = 100;
 
 /// Сообщение иконки трея окну (в lparam — мышиное сообщение).
 const WM_TRAY: u32 = WM_APP;
@@ -162,6 +165,13 @@ fn show_menu(hwnd: HWND) {
         for (id, text, flags) in items {
             AppendMenuW(menu, MF_STRING | flags, id as usize, wide(text).as_ptr());
         }
+        // Подменю уничтожается вместе с родителем (DestroyMenu).
+        let submenu = CreatePopupMenu();
+        let current = app::with(|app| PRESETS.map(|p| p.matches(&app.config))).unwrap_or_default();
+        for (i, preset) in PRESETS.iter().enumerate() {
+            AppendMenuW(submenu, MF_STRING | checked(current[i]), (ID_PRESET as usize) + i, wide(preset.name).as_ptr());
+        }
+        AppendMenuW(menu, MF_POPUP, submenu as usize, wide("Клавиша включения").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(menu, MF_STRING, ID_EXIT as usize, wide("Выход").as_ptr());
 
