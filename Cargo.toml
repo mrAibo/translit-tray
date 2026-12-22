@@ -2,6 +2,7 @@
 name = "translit-tray"
 version = "0.2.0"
 edition = "2021"
+license = "MIT"
 description = "Живой транслит translit.ru в трее Windows"
 
 [target.'cfg(windows)'.dependencies.windows-sys]
