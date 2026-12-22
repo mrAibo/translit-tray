@@ -34,6 +34,29 @@ impl fmt::Display for ConfigError {
 
 const VK_SCROLL: u32 = 0x91;
 
+/// Имена клавиш, кроме букв, цифр и F1-F24.
+const KEY_NAMES: [(&str, u32); 11] = [
+    ("ScrollLock", VK_SCROLL), ("Pause", 0x13), ("CapsLock", 0x14), ("NumLock", 0x90),
+    ("PrintScreen", 0x2C), ("Insert", 0x2D), ("Delete", 0x2E), ("Home", 0x24),
+    ("End", 0x23), ("PageUp", 0x21), ("PageDown", 0x22),
+];
+
+/// Та же запись, что в конфиге: `Shift+ScrollLock`.
+impl fmt::Display for Hotkey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (on, name) in [(self.ctrl, "Ctrl+"), (self.shift, "Shift+"), (self.alt, "Alt+"), (self.win, "Win+")] {
+            if on {
+                f.write_str(name)?;
+            }
+        }
+        match KEY_NAMES.iter().find(|(_, vk)| *vk == self.vk) {
+            Some((name, _)) => f.write_str(name),
+            None if (0x70..=0x87).contains(&self.vk) => write!(f, "F{}", self.vk - 0x70 + 1),
+            None => write!(f, "{}", char::from(self.vk as u8)),
+        }
+    }
+}
+
 fn key(vk: u32, shift: bool) -> Hotkey {
     Hotkey { vk, ctrl: false, shift, alt: false, win: false }
 }
@@ -76,14 +99,8 @@ pub fn parse_hotkey(s: &str) -> Result<Hotkey, String> {
 
 fn vk_by_name(name: &str) -> Option<u32> {
     let n = name.to_ascii_lowercase();
-    let named = match n.as_str() {
-        "scrolllock" => 0x91, "pause" => 0x13, "capslock" => 0x14, "numlock" => 0x90,
-        "printscreen" => 0x2C, "insert" => 0x2D, "delete" => 0x2E, "home" => 0x24,
-        "end" => 0x23, "pageup" => 0x21, "pagedown" => 0x22,
-        _ => 0,
-    };
-    if named != 0 {
-        return Some(named);
+    if let Some((_, vk)) = KEY_NAMES.iter().find(|(name, _)| name.eq_ignore_ascii_case(&n)) {
+        return Some(*vk);
     }
     let b = n.as_bytes();
     match b {
@@ -311,6 +328,13 @@ mod tests {
         assert_eq!(parse_hotkey("Win+5").unwrap().vk, 0x35);
         for bad in ["Ctrl+", "Foo", "", "F25", "F0", "Foo+A"] {
             assert!(parse_hotkey(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hotkey_text_roundtrips() {
+        for text in ["ScrollLock", "Shift+ScrollLock", "Ctrl+Shift+Alt+Win+F24", "Ctrl+Alt+T", "Win+5", "F9", "PageDown"] {
+            assert_eq!(parse_hotkey(text).unwrap().to_string(), text);
         }
     }
 

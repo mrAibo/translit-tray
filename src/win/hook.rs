@@ -5,9 +5,11 @@ use super::{app, app::App, input, measure, tray};
 use crate::config::Hotkey;
 use crate::engine::{Edit, Feed};
 use std::mem::{size_of, zeroed};
+use std::cell::Cell;
 use std::ptr::null_mut;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_PACKET, VK_SCROLL};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongW, GetWindowThreadProcessId,
@@ -19,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const VK_BACK: u32 = 0x08;
 const VK_CAPITAL: u32 = 0x14;
 
-/// Модификаторы по событиям хука: по биту на левую и правую клавишу.
+/// Зажатые модификаторы: по биту на левую и правую клавишу.
 #[derive(Clone, Copy, Default)]
 pub struct Mods(u8);
 
@@ -44,7 +46,8 @@ impl Mods {
         }
     }
 
-    /// Поправка после смены окна: события отпускания могли уйти не в наш хук (Win+L, UAC).
+    /// Спрашиваем систему на каждое нажатие, а не ведём свой учёт: отпускание Win после Win+L
+    /// уходит на экран блокировки, хук его не видит, и своя копия «залипала» бы.
     fn from_system() -> Mods {
         let mut mods = Mods::default();
         for vk in [0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C] {
@@ -115,11 +118,12 @@ impl Held {
 
 /// Состояние хука клавиатуры. Лежит в `App`, значит доступно только из потока сообщений.
 pub struct Keys {
-    mods: Mods,
     /// Нажатия, которые мы проглотили: их отпускание глотаем тоже.
     swallowed: [bool; 256],
     held: Held,
     foreground: HWND,
+    /// В окне с фокусом бывает автодополнение (браузер, Excel): см. `input::send_edit`.
+    autocomplete: bool,
     /// Кэш «в этом окне с фокусом поле пароля»: (окно, результат).
     password: (HWND, bool),
 }
@@ -127,33 +131,40 @@ pub struct Keys {
 impl Keys {
     pub fn new() -> Keys {
         Keys {
-            mods: Mods::from_system(),
             swallowed: [false; 256],
             held: Held([false; 256]),
             foreground: null_mut(),
+            autocomplete: false,
             password: (null_mut(), false),
         }
     }
 }
 
-pub struct Hooks(HHOOK, HHOOK);
-
-pub fn install() -> Option<Hooks> {
-    unsafe {
-        let module = GetModuleHandleW(std::ptr::null());
-        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), module, 0);
-        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), module, 0);
-        if keyboard.is_null() || mouse.is_null() {
-            return None;
-        }
-        Some(Hooks(keyboard, mouse))
-    }
+thread_local! {
+    static MOUSE: Cell<HHOOK> = const { Cell::new(null_mut()) };
 }
 
-pub fn uninstall(hooks: Hooks) {
+/// Ставит хук клавиатуры; `None` — система отказала.
+pub fn install() -> Option<HHOOK> {
+    let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), GetModuleHandleW(std::ptr::null()), 0) };
+    (!hook.is_null()).then_some(hook)
+}
+
+pub fn uninstall(keyboard: HHOOK) {
+    watch_mouse(false);
+    unsafe { UnhookWindowsHookEx(keyboard) };
+}
+
+/// Хук мыши нужен только в режиме транслита: иначе через нас зря идёт каждое движение мыши.
+pub fn watch_mouse(on: bool) {
+    let hook = MOUSE.with(Cell::get);
     unsafe {
-        UnhookWindowsHookEx(hooks.0);
-        UnhookWindowsHookEx(hooks.1);
+        if on && hook.is_null() {
+            MOUSE.with(|m| m.set(SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), GetModuleHandleW(std::ptr::null()), 0)));
+        } else if !on && !hook.is_null() {
+            UnhookWindowsHookEx(hook);
+            MOUSE.with(|m| m.set(null_mut()));
+        }
     }
 }
 
@@ -197,7 +208,6 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
 fn on_key(app: &mut App, vk: u32, scan: u32, down: bool) -> bool {
     let index = (vk & 0xFF) as usize;
     if !down {
-        app.keys.mods.set(vk, false);
         app.keys.held.release(vk);
         return std::mem::take(&mut app.keys.swallowed[index]);
     }
@@ -206,15 +216,14 @@ fn on_key(app: &mut App, vk: u32, scan: u32, down: bool) -> bool {
     if foreground != app.keys.foreground {
         app.keys.foreground = foreground;
         app.keys.password = (null_mut(), false);
-        app.keys.mods = Mods::from_system();
+        app.keys.autocomplete = has_autocomplete(foreground);
         app.keys.held = Held([false; 256]); // отпускание могло уйти в другое окно
         app.engine.reset();
     }
-    app.keys.mods.set(vk, true);
     if Mods::bit(vk).is_some() {
         return false;
     }
-    let mods = app.keys.mods;
+    let mods = Mods::from_system();
     let repeat = app.keys.held.press(vk);
 
     let (toggle, convert) = (app.config.toggle, app.config.convert);
@@ -230,6 +239,7 @@ fn on_key(app: &mut App, vk: u32, scan: u32, down: bool) -> bool {
         return toggle.vk != u32::from(VK_SCROLL) && swallow(app, index);
     }
     if mods.matches(&convert, vk) {
+        app.engine.reset(); // вставка заменит текст: прежняя история к нему не относится
         tray::post(app::WM_CONVERT);
         return swallow(app, index);
     }
@@ -245,13 +255,14 @@ fn on_key(app: &mut App, vk: u32, scan: u32, down: bool) -> bool {
         app.engine.reset();
         return false;
     }
+    let focus = focus_window(foreground);
     match classify(vk) {
         Kind::Neutral => false,
         Kind::Reset => {
             app.engine.reset();
             false
         }
-        Kind::Backspace | Kind::Text if in_password_field(&mut app.keys, foreground) => {
+        Kind::Backspace | Kind::Text if in_password_field(&mut app.keys, focus) => {
             app.engine.reset();
             false
         }
@@ -259,7 +270,7 @@ fn on_key(app: &mut App, vk: u32, scan: u32, down: bool) -> bool {
             Some(edit) => apply(app, index, edit),
             None => false,
         },
-        Kind::Text => match input::char_for_key(vk, scan, mods.shift(), foreground) {
+        Kind::Text => match input::char_for_key(vk, scan, mods.shift(), focus) {
             Some(c) => match app.engine.feed(c) {
                 Feed::Edit(edit) => apply(app, index, edit),
                 Feed::Pass => false,
@@ -279,7 +290,7 @@ fn swallow(app: &mut App, index: usize) -> bool {
 
 /// Отправляет правку вместо клавиши. Если система ввод не приняла, клавиша идёт как есть.
 fn apply(app: &mut App, index: usize, edit: Edit) -> bool {
-    if input::send_edit(edit.erase, &edit.text) {
+    if input::send_edit(edit.erase, &edit.text, app.keys.autocomplete) {
         swallow(app, index)
     } else {
         app.engine.reset();
@@ -287,24 +298,58 @@ fn apply(app: &mut App, index: usize, edit: Edit) -> bool {
     }
 }
 
-/// Окно с фокусом — Edit со стилем ES_PASSWORD. Результат кэшируется по HWND.
-/// Браузеры и другие нестандартные поля так не определяются (см. README).
-fn in_password_field(keys: &mut Keys, foreground: HWND) -> bool {
+/// Окно, куда идёт ввод. У Пуска и UWP оно живёт в другом потоке, чем активное окно, и раскладка там своя.
+fn focus_window(foreground: HWND) -> HWND {
     unsafe {
         let mut info: GUITHREADINFO = zeroed();
         info.cbSize = size_of::<GUITHREADINFO>() as u32;
-        let thread = GetWindowThreadProcessId(foreground, null_mut());
-        if GetGUIThreadInfo(thread, &mut info) == 0 || info.hwndFocus.is_null() {
+        // Поток 0 — поток активного окна, с учётом вложенного ввода.
+        if GetGUIThreadInfo(0, &mut info) == 0 || info.hwndFocus.is_null() {
+            foreground
+        } else {
+            info.hwndFocus
+        }
+    }
+}
+
+/// Программы, которые сами дописывают хвост слова и выделяют его.
+fn is_autocomplete_exe(path: &str) -> bool {
+    let exe = path.rsplit('\\').next().unwrap_or(path).to_ascii_lowercase();
+    matches!(
+        exe.as_str(),
+        "chrome.exe" | "msedge.exe" | "firefox.exe" | "brave.exe" | "opera.exe" | "vivaldi.exe" | "browser.exe" | "excel.exe"
+    )
+}
+
+/// Вызывается один раз на смену окна, не на каждую клавишу.
+fn has_autocomplete(window: HWND) -> bool {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(window, &mut pid);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() {
             return false;
         }
-        if keys.password.0 == info.hwndFocus {
-            return keys.password.1;
-        }
+        let mut path = [0u16; 1024];
+        let mut len = path.len() as u32;
+        let ok = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(process);
+        ok && is_autocomplete_exe(&String::from_utf16_lossy(&path[..len as usize]))
+    }
+}
+
+/// Окно с фокусом — Edit со стилем ES_PASSWORD. Результат кэшируется по HWND.
+/// Браузеры и другие нестандартные поля так не определяются (см. README).
+fn in_password_field(keys: &mut Keys, focus: HWND) -> bool {
+    if keys.password.0 == focus {
+        return keys.password.1;
+    }
+    unsafe {
         let mut class = [0u16; 16];
-        let len = GetClassNameW(info.hwndFocus, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
+        let len = GetClassNameW(focus, class.as_mut_ptr(), class.len() as i32).max(0) as usize;
         let is_edit = String::from_utf16_lossy(&class[..len]).eq_ignore_ascii_case("edit");
-        let password = is_edit && GetWindowLongW(info.hwndFocus, GWL_STYLE) as u32 & ES_PASSWORD as u32 != 0;
-        keys.password = (info.hwndFocus, password);
+        let password = is_edit && GetWindowLongW(focus, GWL_STYLE) as u32 & ES_PASSWORD as u32 != 0;
+        keys.password = (focus, password);
         password
     }
 }
@@ -329,6 +374,14 @@ mod tests {
         assert!(!mods.matches(&hotkey(0x91, false, true), 0x91), "лишний Ctrl");
         assert!(mods.matches(&hotkey(0x91, true, true), 0x91));
         assert!(!mods.matches(&hotkey(0x91, true, true), 0x92), "другой vk");
+    }
+
+    #[test]
+    fn autocomplete_programs() {
+        assert!(is_autocomplete_exe(r"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+        assert!(is_autocomplete_exe(r"C:\Office16\EXCEL.EXE"));
+        assert!(!is_autocomplete_exe(r"C:\Windows\notepad.exe"));
+        assert!(!is_autocomplete_exe(r"C:\chrome.exe\other.exe"));
     }
 
     #[test]

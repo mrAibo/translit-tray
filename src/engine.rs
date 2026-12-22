@@ -29,7 +29,7 @@ impl Default for Table {
     }
 }
 
-/// Справка по таблице: «сочетания → буква», по три в строке, буквы по алфавиту (ё после е).
+/// Справка по таблице для моноширинного шрифта: «сочетания → буква», по три в строке, буквы по алфавиту (ё после е).
 pub fn help_text(table: &Table) -> String {
     let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
     for (key, out) in &table.0 {
@@ -44,10 +44,10 @@ pub fn help_text(table: &Table) -> String {
         .into_iter()
         .map(|(out, mut keys)| {
             keys.sort_by_key(|k| (k.chars().count(), *k));
-            format!("{} → {}", keys.join(", "), out)
+            format!("{:>10} → {}", keys.join(", "), out)
         })
         .collect();
-    cells.chunks(3).map(|row| row.join("      ")).collect::<Vec<_>>().join("\n")
+    cells.chunks(3).map(|row| row.join("   ")).collect::<Vec<_>>().join("\n")
 }
 
 /// Стереть `erase` символов, напечатать `text`.
@@ -221,6 +221,10 @@ mod tests {
         assert!(help.find("е").unwrap() < help.find("ё").unwrap() && help.find("ё").unwrap() < help.find("ж").unwrap());
         assert!(help.find("→ ъ").unwrap() < help.find("→ Ъ").unwrap() && help.find("→ Ъ").unwrap() < help.find("→ ы").unwrap());
         assert!(help.lines().all(|l| l.matches('→').count() <= 3));
+        // Колонки ровные: стрелки во всех строках на одних местах.
+        let arrows = |l: &str| l.chars().enumerate().filter(|(_, c)| *c == '→').map(|(i, _)| i).collect::<Vec<_>>();
+        let first = arrows(help.lines().next().unwrap());
+        assert!(help.lines().all(|l| first.starts_with(&arrows(l))), "{help}");
     }
 
     #[test]

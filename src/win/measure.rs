@@ -1,4 +1,5 @@
 //! Замер задержки хука (`--measure`). Копит только числа: ни символов, ни записи на диск.
+//! `--measure` показывает окно при выходе, `--measure=файл` пишет те же числа в файл (для `scripts/smoke.ps1`).
 //! Без флага `STATS` пуст, и хук не делает ничего лишнего.
 
 use std::cell::RefCell;
@@ -81,7 +82,16 @@ pub fn record(start: i64) {
     });
 }
 
-/// Окно с числами при выходе. Без `--measure` ничего не показывает.
+/// Включён ли замер в командной строке.
+pub fn requested() -> bool {
+    std::env::args().any(|arg| arg == "--measure") || output().is_some()
+}
+
+fn output() -> Option<String> {
+    std::env::args().find_map(|arg| arg.strip_prefix("--measure=").map(String::from))
+}
+
+/// Числа при выходе: в файл или в окно. Без `--measure` ничего не делает.
 pub fn report() {
     let text = STATS.with(|s| {
         s.borrow().as_ref().map(|(st, _)| {
@@ -96,6 +106,9 @@ pub fn report() {
         })
     });
     if let Some(text) = text {
+        if output().is_some_and(|path| std::fs::write(path, &text).is_ok()) {
+            return;
+        }
         let text: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         unsafe { MessageBoxW(null_mut(), text.as_ptr(), w!("Translit Tray: замер"), MB_OK | MB_ICONINFORMATION) };
     }

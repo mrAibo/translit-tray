@@ -1,5 +1,7 @@
 //! «Конвертировать выделенное»: копируем выделение через буфер обмена, конвертируем, вставляем,
 //! затем возвращаем пользователю прежнее содержимое буфера.
+//! Работает в своём потоке: чужой буфер может читаться секундами, а поток хуков ждать не должен —
+//! иначе тормозят клавиатура и мышь, и Windows молча снимает хук.
 
 use super::{input, wide};
 use crate::engine::{self, Table};
@@ -11,17 +13,13 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::Foundation::GlobalFree;
-use windows_sys::Win32::System::Threading::Sleep;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, PostQuitMessage, MSG, PM_REMOVE, QS_ALLINPUT, WM_QUIT,
-};
 
 /// Сколько ждать отпускания Shift/Ctrl/Alt/Win горячей клавиши: человек отпускает за сотни мс,
 /// дольше — клавиша, скорее всего, залипла, и мы отпускаем её сами.
 const WAIT_MODIFIERS_MS: u64 = 700;
 /// Шаг опроса: достаточно мелкий, чтобы не терять время, и достаточно крупный, чтобы не греть процессор.
-const POLL_MS: u32 = 10;
+const POLL_MS: u64 = 10;
 /// Буфер может быть занят менеджером буфера на несколько мс; десять попыток по 10 мс.
 const OPEN_RETRIES: u32 = 10;
 /// Ждём, пока приложение отреагирует на Ctrl+C; нет реакции — ничего не выделено.
@@ -40,26 +38,8 @@ fn is_snapshot_format(format: u32) -> bool {
     !matches!(format, 2 | 3 | 9 | 14 | 0x80..=0x83 | 0x8E | 0x300..=0x3FF)
 }
 
-/// Ждёт `ms`, но обрабатывает сообщения: хук работает в нашем потоке и застрянет, если поток спит.
-pub fn pause(ms: u64) {
-    let end = Instant::now() + Duration::from_millis(ms);
-    loop {
-        unsafe {
-            let mut msg: MSG = std::mem::zeroed();
-            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_QUIT {
-                    PostQuitMessage(msg.wParam as i32);
-                    return;
-                }
-                DispatchMessageW(&msg);
-            }
-            let left = end.saturating_duration_since(Instant::now()).as_millis() as u32;
-            if left == 0 {
-                return;
-            }
-            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, left.min(POLL_MS), QS_ALLINPUT);
-        }
-    }
+fn pause(ms: u64) {
+    std::thread::sleep(Duration::from_millis(ms));
 }
 
 /// Открытый буфер обмена; закрывается при выходе из области видимости.
@@ -71,7 +51,7 @@ impl Open {
             if unsafe { OpenClipboard(null_mut()) } != 0 {
                 return Some(Open);
             }
-            unsafe { Sleep(POLL_MS) };
+            pause(POLL_MS);
         }
         None
     }
@@ -162,7 +142,7 @@ fn release_modifiers() {
     let down = |vk: u16| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0;
     let end = Instant::now() + Duration::from_millis(WAIT_MODIFIERS_MS);
     while MODIFIERS.iter().any(|&vk| down(vk)) && Instant::now() < end {
-        pause(u64::from(POLL_MS));
+        pause(POLL_MS);
     }
     for vk in MODIFIERS.into_iter().filter(|&vk| down(vk)) {
         input::key_up(vk);
@@ -174,10 +154,6 @@ pub fn convert_selection(table: &Table) {
     release_modifiers();
     // Не смогли снять снимок — буфер трогать нельзя: потеряем чужие данные.
     let Some(saved) = snapshot() else { return };
-    match Open::new() {
-        Some(_open) => unsafe { EmptyClipboard() },
-        None => return restore(&saved),
-    };
     let before = unsafe { GetClipboardSequenceNumber() };
     input::ctrl_combo(VK_C);
 
@@ -185,7 +161,11 @@ pub fn convert_selection(table: &Table) {
     while Instant::now() < end
         && (unsafe { GetClipboardSequenceNumber() } == before || unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } == 0)
     {
-        pause(u64::from(POLL_MS));
+        pause(POLL_MS);
+    }
+    // Ничего не выделено: буфер никто не менял, и мы его не трогаем.
+    if unsafe { GetClipboardSequenceNumber() } == before {
+        return;
     }
     let converted = read_text().map(|text| (engine::convert(table, &text), text));
     let Some((new, _)) = converted.filter(|(new, old)| new != old) else {

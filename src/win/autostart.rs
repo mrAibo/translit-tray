@@ -23,8 +23,8 @@ pub fn is_enabled() -> bool {
     }
 }
 
-/// Ставит или снимает запись. Вызывается только из цикла сообщений, не из хука.
-pub fn set(enabled: bool) {
+/// Ставит или снимает запись; `false` — не вышло. Вызывается только из цикла сообщений, не из хука.
+pub fn set(enabled: bool) -> bool {
     unsafe {
         let mut key: HKEY = null_mut();
         let opened = RegCreateKeyExW(
@@ -39,16 +39,17 @@ pub fn set(enabled: bool) {
             null_mut(),
         );
         if opened != 0 {
-            return;
+            return false;
         }
-        if enabled {
-            if let Ok(exe) = std::env::current_exe() {
+        let done = if enabled {
+            std::env::current_exe().is_ok_and(|exe| {
                 let data = wide(&format!("\"{}\"", exe.display()));
-                RegSetValueExW(key, wide(VALUE).as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32);
-            }
+                RegSetValueExW(key, wide(VALUE).as_ptr(), 0, REG_SZ, data.as_ptr().cast(), (data.len() * 2) as u32) == 0
+            })
         } else {
-            RegDeleteValueW(key, wide(VALUE).as_ptr());
-        }
+            RegDeleteValueW(key, wide(VALUE).as_ptr()) == 0
+        };
         RegCloseKey(key);
+        done
     }
 }
